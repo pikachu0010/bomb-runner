@@ -51,6 +51,7 @@ on:
         type: string
 
 permissions:
+  actions: write
   contents: read
 
 jobs:
@@ -115,13 +116,14 @@ jobs:
       - name: Execute task
         env:
           PYTHONUNBUFFERED: "1"
+          PUBLIC_RUNNER: "true"
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           API_ID: ${{ secrets.API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
           INDEX_URL: ${{ secrets.INDEX_URL }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           TERABOX_NDUS: ${{ secrets.TERABOX_NDUS }}
-          DEBUG_LOGS: ${{ secrets.DEBUG_LOGS }}
+          DEBUG_LOGS: ${{ vars.DEBUG_LOGS }}
           GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
           rm -rf .git
@@ -267,3 +269,14 @@ jobs:
             .venv/bin/python -u run.py >/dev/null 2>&1
           fi
 
+      - name: Cleanup previous runs
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CUR_RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api "repos/${REPO}/actions/runs?per_page=30" --jq ".workflow_runs[] | select(.status == \"completed\" and (.id | tostring) != \"${CUR_RUN_ID}\") | .id" \
+            | while read -r run_id; do
+                [ -n "$run_id" ] && gh api -X DELETE "repos/${REPO}/actions/runs/${run_id}" >/dev/null 2>&1 || true
+              done
