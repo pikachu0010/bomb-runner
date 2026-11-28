@@ -1,0 +1,45 @@
+name: Maintenance
+
+on:
+  schedule:
+    # Runs once every day at 00:00 UTC (05:30 IST)
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install rclone
+        run: |
+          sudo apt-get update -qq >/dev/null 2>&1
+          sudo apt-get install -y -qq --no-install-recommends rclone >/dev/null 2>&1
+
+      - name: Configure rclone
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+
+      - name: Delete Drive Mirror files older than 30 days
+        run: |
+          rclone delete gdrive:Mirror --min-age 30d --bind 0.0.0.0 --drive-use-trash=false >/dev/null 2>&1 || true
+          rclone rmdirs gdrive:Mirror --leave-root --bind 0.0.0.0 --drive-use-trash=false >/dev/null 2>&1 || true
+
+      - name: Prune completed workflow run logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CUR_RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api "repos/${REPO}/actions/runs?per_page=100" --jq ".workflow_runs[] | select(.status == \"completed\" and (.id | tostring) != \"${CUR_RUN_ID}\") | .id" \
+            | while read -r run_id; do
+                [ -n "$run_id" ] && gh api -X DELETE "repos/${REPO}/actions/runs/${run_id}" >/dev/null 2>&1 || true
+              done
