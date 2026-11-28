@@ -1,1 +1,269 @@
+name: Build Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "mirror or leech"
+        required: true
+        type: string
+      url:
+        description: "Source URL"
+        required: true
+        type: string
+      chat_id:
+        description: "Telegram Chat ID"
+        required: true
+        type: string
+      message_id:
+        description: "Telegram Status Message ID"
+        required: true
+        type: string
+      cmd_msg_id:
+        description: "Original User Command Message ID"
+        required: false
+        default: ""
+        type: string
+      user_tag:
+        description: "Telegram User Display"
+        required: false
+        default: "Owner"
+        type: string
+      extract:
+        description: "Extract archive after download (true/false)"
+        required: false
+        default: "false"
+        type: string
+      keep_archive:
+        description: "Also upload original archive when extracting (true/false)"
+        required: false
+        default: "false"
+        type: string
+      extract_pass:
+        description: "Optional archive extraction password"
+        required: false
+        default: ""
+        type: string
+      dest_dir:
+        description: "Target Google Drive folder path (default: Mirror)"
+        required: false
+        default: "Mirror"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  process:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Prepare environment
+        id: prep
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as f:
+              inputs = (json.load(f).get("inputs") or {})
+
+          for key in ("url", "chat_id", "user_tag", "extract_pass", "dest_dir"):
+              val = str(inputs.get(key) or "").strip()
+              if val:
+                  print(f"::add-mask::{val}", flush=True)
+                  if key == "user_tag" and "|" in val:
+                      for part in val.split("|"):
+                          if part.strip():
+                              print(f"::add-mask::{part.strip()}", flush=True)
+
+          u = str(inputs.get("url") or "").strip().lower()
+          is_torrent = (
+              u.startswith("magnet:")
+              or u.startswith("tgfile:")
+              or u.split("?", 1)[0].endswith(".torrent")
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"is_torrent={'true' if is_torrent else 'false'}\n")
+          PY
+
+      - name: Checkout source
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+          show-progress: false
+
+      - name: Cache unified runtime
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.local/bin/rclone
+            ~/.local/bin/wireproxy
+            .venv
+          key: bomb-env-v12-${{ runner.os }}-py3
+
+      - name: Cache libtorrent packages
+        if: steps.prep.outputs.is_torrent == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/bomb-debs
+          key: bomb-bt-debs-v1-${{ runner.os }}
+
+      - name: Execute task
+        env:
+          PYTHONUNBUFFERED: "1"
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          INDEX_URL: ${{ secrets.INDEX_URL }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          TERABOX_NDUS: ${{ secrets.TERABOX_NDUS }}
+          DEBUG_LOGS: ${{ secrets.DEBUG_LOGS }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          rm -rf .git
+
+          # Load workflow_dispatch inputs from event JSON so raw URLs/IDs never appear in step env logs
+          eval "$(python3 - <<'PY'
+          import json, os, shlex
+
+          with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as f:
+              inp = (json.load(f).get("inputs") or {})
+
+          mapping = {
+              "MODE": inp.get("mode", ""),
+              "TARGET_URL": inp.get("url", ""),
+              "CHAT_ID": inp.get("chat_id", ""),
+              "MESSAGE_ID": inp.get("message_id", ""),
+              "CMD_MSG_ID": inp.get("cmd_msg_id", ""),
+              "USER_TAG": inp.get("user_tag", "Owner"),
+              "EXTRACT_ARCHIVE": inp.get("extract", "false"),
+              "KEEP_ARCHIVE": inp.get("keep_archive", "false"),
+              "EXTRACT_PASSWORD": inp.get("extract_pass", ""),
+              "DEST_DIR": inp.get("dest_dir", "Mirror"),
+          }
+          for k, v in mapping.items():
+              print(f"export {k}={shlex.quote(str(v or ''))}")
+          PY
+          )"
+
+          sudo sysctl -q -w net.core.default_qdisc=fq \
+                           net.ipv4.tcp_congestion_control=bbr \
+                           net.core.wmem_max=67108864 \
+                           net.core.rmem_max=67108864 \
+                           net.ipv4.tcp_wmem="4096 2097152 67108864" \
+                           net.ipv4.tcp_rmem="4096 2097152 67108864" \
+                           net.ipv4.tcp_slow_start_after_idle=0 2>/dev/null || true
+
+          MNT_FREE_GB=0
+          if mountpoint -q /mnt 2>/dev/null; then
+            sudo mkdir -p /mnt/dl_tmp
+            sudo chown "$USER:$USER" /mnt/dl_tmp
+            MNT_FREE_GB=$(df -BG /mnt | awk 'NR==2 {gsub(/G/,"",$4); print $4}')
+          fi
+
+          ROOT_FREE_GB=$(df -BG / | awk 'NR==2 {gsub(/G/,"",$4); print $4}')
+          IS_TORRENT_URL=false
+          IS_DIR_URL=false
+          case "${TARGET_URL,,}" in
+            magnet:*|tgfile:*|*.torrent|*.torrent\?*) IS_TORRENT_URL=true ;;
+            http://*/|https://*/) IS_DIR_URL=true ;;
+          esac
+          BG_DISK_CLEANUP_PID=""
+          if [ "${EXTRACT_ARCHIVE,,}" = "true" ] || [ "$EXTRACT_ARCHIVE" = "1" ] || [ "$IS_TORRENT_URL" = "true" ] || [ "$IS_DIR_URL" = "true" ]; then
+            if [ "${ROOT_FREE_GB:-0}" -lt 45 ]; then
+              (
+                sudo rm -rf /usr/local/lib/android \
+                            /usr/share/dotnet \
+                            /opt/ghc \
+                            /usr/local/.ghcup \
+                            /usr/share/swift \
+                            /usr/local/share/boost \
+                            /opt/hostedtoolcache/CodeQL \
+                            /usr/local/share/powershell \
+                            /usr/local/lib/node_modules \
+                            /usr/local/aws-cli \
+                            /usr/local/aws-sam-cli \
+                            /usr/share/miniconda \
+                            /opt/hostedtoolcache/Ruby \
+                            /opt/hostedtoolcache/go \
+                            /opt/hostedtoolcache/PyPy || true
+                sudo docker image prune --all --force >/dev/null 2>&1 || true
+              ) </dev/null >/dev/null 2>&1 &
+              BG_DISK_CLEANUP_PID="$!"
+            fi
+          elif [ "${MNT_FREE_GB:-0}" -lt 8 ] && [ "${ROOT_FREE_GB:-0}" -lt 8 ]; then
+            (sudo rm -rf /usr/share/dotnet /opt/ghc /usr/share/swift || true) </dev/null >/dev/null 2>&1 &
+            BG_DISK_CLEANUP_PID="$!"
+          fi
+          export BG_DISK_CLEANUP_PID
+
+          APT_PKGS=""
+          if [[ "$TARGET_URL" != *"111477.xyz"* ]] && ! command -v aria2c >/dev/null 2>&1; then
+            APT_PKGS="$APT_PKGS aria2"
+          fi
+          if [ "$IS_TORRENT_URL" = "true" ]; then
+            if ls ~/.cache/bomb-debs/*.deb >/dev/null 2>&1; then
+              if ! sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive dpkg -i --force-confold ~/.cache/bomb-debs/*.deb >/dev/null 2>&1; then
+                rm -f ~/.cache/bomb-debs/*.deb
+                APT_PKGS="$APT_PKGS python3-libtorrent"
+              fi
+            else
+              APT_PKGS="$APT_PKGS python3-libtorrent"
+            fi
+          fi
+          if [ -n "$APT_PKGS" ]; then
+            mkdir -p ~/.cache/bomb-debs
+            sudo rm -f /var/cache/apt/archives/*.deb
+            sudo apt-get update -qq >/dev/null 2>&1
+            sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -f -y -qq --no-install-recommends -o APT::Keep-Downloaded-Packages=true $APT_PKGS >/dev/null 2>&1
+            if [ "$IS_TORRENT_URL" = "true" ]; then
+              cp -f /var/cache/apt/archives/*.deb ~/.cache/bomb-debs/ 2>/dev/null || true
+            fi
+          fi
+
+          mkdir -p ~/.local/bin ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+
+          if [ ! -x ~/.local/bin/rclone ]; then
+            curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip
+            unzip -qjo /tmp/rclone.zip '*/rclone' -d ~/.local/bin/
+            chmod +x ~/.local/bin/rclone
+            rm -f /tmp/rclone.zip
+          fi
+
+          if [ ! -x ~/.local/bin/wireproxy ]; then
+            curl -fsSL https://github.com/windtf/wireproxy/releases/latest/download/wireproxy_linux_amd64.tar.gz -o /tmp/wireproxy.tar.gz \
+              || curl -fsSL https://github.com/windtf/wireproxy/releases/download/v1.1.3/wireproxy_linux_amd64.tar.gz -o /tmp/wireproxy.tar.gz
+            tar -xzf /tmp/wireproxy.tar.gz -C ~/.local/bin wireproxy
+            chmod +x ~/.local/bin/wireproxy
+            rm -f /tmp/wireproxy.tar.gz
+          fi
+          export PATH="$HOME/.local/bin:$PATH"
+
+          if [ ! -x .venv/bin/python ]; then
+            python3 -m venv .venv
+            EXTRA_PKGS=""
+            if ! command -v ffmpeg >/dev/null 2>&1; then
+              EXTRA_PKGS="imageio-ffmpeg"
+            fi
+            .venv/bin/pip install --quiet --no-cache-dir telethon cryptg uvloop requests curl_cffi seleniumbase $EXTRA_PKGS
+            .venv/bin/pip install --quiet --no-cache-dir "wzgram[fast]" || true
+          fi
+
+          for sp in .venv/lib/python*/site-packages; do
+            if [ -d "$sp" ] && [ -d /usr/lib/python3/dist-packages ]; then
+              printf '%s\n' "/usr/lib/python3/dist-packages" > "$sp/zz_system_dist.pth"
+            fi
+          done
+
+          if [ "${DEBUG_LOGS,,}" = "true" ]; then
+            .venv/bin/python -u run.py
+          else
+            .venv/bin/python -u run.py >/dev/null 2>&1
+          fi
 
