@@ -123,7 +123,10 @@ jobs:
           INDEX_URL: ${{ secrets.INDEX_URL }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           TERABOX_NDUS: ${{ secrets.TERABOX_NDUS }}
-          PIXELDRAIN_PROXY: ${{ secrets.PIXELDRAIN_PROXY }}
+          PIXELDRAIN_PROXY: ${{ secrets.PIXELDRAIN_PROXY } 
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+          GOFILE_SERVER: ${{ secrets.GOFILE_SERVER }}
+          
           DEBUG_LOGS: ${{ vars.DEBUG_LOGS }}
           GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
