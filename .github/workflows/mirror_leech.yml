@@ -126,6 +126,8 @@ jobs:
           PIXELDRAIN_PROXY: ${{ secrets.PIXELDRAIN_PROXY }} 
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
           GOFILE_SERVER: ${{ secrets.GOFILE_SERVER }}
+          EXTRA_BOT_TOKENS: ${{ secrets.EXTRA_BOT_TOKENS }}
+          RELAY_CHAT_ID: ${{ secrets.RELAY_CHAT_ID }}
           
           DEBUG_LOGS: ${{ vars.DEBUG_LOGS }}
           GITHUB_RUN_ID: ${{ github.run_id }}
