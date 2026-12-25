@@ -129,6 +129,7 @@ jobs:
           EXTRA_BOT_TOKENS: ${{ secrets.EXTRA_BOT_TOKENS }}
           RELAY_CHAT_ID: ${{ secrets.RELAY_CHAT_ID }}
           BOT_SESSION_STRING: ${{ secrets.BOT_SESSION_STRING }}
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
 
           
           DEBUG_LOGS: ${{ vars.DEBUG_LOGS }}
