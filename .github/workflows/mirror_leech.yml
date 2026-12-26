@@ -1,4 +1,4 @@
-name: Build Pipeline
+Name: Build Pipeline
 
 on:
   workflow_dispatch:
@@ -215,6 +215,12 @@ jobs:
           APT_PKGS=""
           if [[ "$TARGET_URL" != *"111477.xyz"* ]] && ! command -v aria2c >/dev/null 2>&1; then
             APT_PKGS="$APT_PKGS aria2"
+          fi
+          if ! python3 -c "import tkinter" >/dev/null 2>&1; then
+            APT_PKGS="$APT_PKGS python3-tk"
+          fi
+          if ! command -v Xvfb >/dev/null 2>&1; then
+            APT_PKGS="$APT_PKGS xvfb"
           fi
           if [ "$IS_TORRENT_URL" = "true" ]; then
             if ls ~/.cache/bomb-debs/*.deb >/dev/null 2>&1; then
