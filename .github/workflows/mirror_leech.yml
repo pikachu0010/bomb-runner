@@ -92,7 +92,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: ${{ secrets.SOURCE_REPO }}
-          ref: test-nov28
+          ref: main
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           persist-credentials: false
           show-progress: false
